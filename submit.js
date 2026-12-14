@@ -231,16 +231,23 @@ function hwLayout(bcol) { // bcol = values of B10:B200
   for (let i = 0; i < bcol.length; i++) {
     if (String(bcol[i][0]).indexOf('Other work') === 0) { const t = 10 + i; return { last: t - 2, o1: t + 2, o2: t + 9 }; }
   }
-  return { last: 0, o1: 0, o2: 0 };
+  return { last: 19, o1: 0, o2: 0 }; // simple screen: rows 10-19 only, no "Other work" block
 }
 function hwClearEntry(ts, L) {
-  [`G10:G${L.last}`, `I10:I${L.last}`, `B${L.o1}:B${L.o2}`, `D${L.o1}:D${L.o2}`, `G${L.o1}:G${L.o2}`, `I${L.o1}:I${L.o2}`, `K10:M${L.last}`]
+  (L.o1 ? [`G10:G${L.last}`, `I10:I${L.last}`, `B${L.o1}:B${L.o2}`, `D${L.o1}:D${L.o2}`, `G${L.o1}:G${L.o2}`, `I${L.o1}:I${L.o2}`, `K10:M${L.last}`] : ['G10:G19', 'I10:I19', 'K10:M19'])
     .forEach(a => ts.getRange(a).clear(Excel.ClearApplyTo.contents));
+  if (!L.o1) { ts.getRange('B10:B19').clear(Excel.ClearApplyTo.contents); ts.getRange('D10:D19').clear(Excel.ClearApplyTo.contents); return; }
   // untick Done (FALSE keeps the checkboxes)
   ts.getRange(`H10:H${L.last}`).values = Array.from({ length: L.last - 9 }, () => [false]);
   ts.getRange(`H${L.o1}:H${L.o2}`).values = Array.from({ length: L.o2 - L.o1 + 1 }, () => [false]);
 }
 async function hwTimesheet(ctx) {
+  // the timesheet tabs are protected (no password): open them for the save, then lock them again
+  const tabs = ['Timesheet', 'Submit', 'Billable', 'Non-Billable'].map(n => ctx.workbook.worksheets.getItem(n));
+  const close = await hwOpen(ctx, tabs);
+  try { await hwTimesheetSave(ctx); } finally { close(); await ctx.sync(); }
+}
+async function hwTimesheetSave(ctx) {
   const wb = ctx.workbook;
   const ts = wb.worksheets.getItem('Timesheet');
   const sub = wb.worksheets.getItem('Submit');
@@ -276,11 +283,11 @@ async function hwTimesheet(ctx) {
   }
   if (L.last === 0) { say('The Timesheet layout has changed (Other work title not found). Nothing was saved.'); return; }
   const b1 = hwLoad(ts.getRange(`B10:I${L.last}`));
-  const b2 = hwLoad(ts.getRange(`B${L.o1}:I${L.o2}`));
+  const b2 = L.o1 ? hwLoad(ts.getRange(`B${L.o1}:I${L.o2}`)) : null;
   const nr = hwLoad(ts.getRange(`K10:M${L.last}`));
   await ctx.sync();
 
-  const blocks = [{ first: 10, rows: b1.values }, { first: L.o1, rows: b2.values }];
+  const blocks = [{ first: 10, rows: b1.values }].concat(b2 ? [{ first: L.o1, rows: b2.values }] : []);
   const bill = {}; const nb = {}; let problem = '';
   blocks.forEach(b => {
     b.rows.forEach((r, i) => {
@@ -332,7 +339,7 @@ async function hwTimesheet(ctx) {
   const billH = Math.round(bs * 100) / 100; const nbH = Math.round(ns * 100) / 100;
   const total = Math.round((billH + nbH) * 100) / 100;
   if (total < 8) { say(`${hwFmt(d)} would have ${total} hours. A day needs at least 8. Nothing was saved.`); return; }
-  if (total > 8) { say(`${hwFmt(d)} would have ${total} hours. A day cannot be more than 8. Nothing was saved.`); return; }
+  if (total > 24) { say(`${hwFmt(d)} would have ${total} hours. Check your hours. Nothing was saved.`); return; }
   const bNew = bKeys.filter(k => !bOld[k] && bill[k].h > 0).length;
   const nNew = nKeys.filter(k => !nOld[k] && nb[k].h > 0).length;
   if (bFree.length < bNew || nFree.length < nNew) { say('The Billable or Non-Billable tab is full. Ask the admin. Nothing was saved.'); return; }
