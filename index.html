@@ -1,0 +1,31 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="X-UA-Compatible" content="IE=edge">
+  <title>Hemsworth Multi-select</title>
+  <script src="https://appsforoffice.microsoft.com/lib/1/hosted/office.js"></script>
+  <style>
+    body { font-family: Segoe UI, Arial, sans-serif; font-size: 13px; color: #1f2937; margin: 14px; }
+    h1 { font-size: 15px; font-weight: 600; margin: 0 0 8px; }
+    .ok { color: #1e6b34; } .warn { color: #9c2b23; }
+    li { margin: 3px 0; }
+    code { background: #f2f2f2; padding: 1px 4px; border-radius: 3px; }
+  </style>
+</head>
+<body>
+  <h1>Multi-select dropdowns</h1>
+  <p id="status">Starting…</p>
+  <ul>
+    <li>Pick a value from the dropdown: it is <b>added</b> to the cell.</li>
+    <li>Pick a value that is already there: it is <b>removed</b>.</li>
+    <li>Values are separated by <code>, </code> (Text-to-Columns friendly).</li>
+  </ul>
+  <p id="cols"></p>
+  <p style="color:#595959">This loads automatically each time the workbook opens. You can close this panel.</p>
+  <p style="margin-bottom:2px"><b>Recent picks</b></p>
+  <ul id="log" style="font-size:12px;color:#444;padding-left:16px"></ul>
+  <script src="multiselect.js?v=2.0"></script>
+  <script src="submit.js?v=2.6"></script>
+</body>
+</html>

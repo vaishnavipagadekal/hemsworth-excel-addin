@@ -1,0 +1,166 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Replace https://vaishnavipagadekal.github.io/hemsworth-excel-addin with the HTTPS folder that hosts index.html (no trailing slash), e.g. https://example.github.io/hemsworth-multiselect -->
+<OfficeApp xmlns="http://schemas.microsoft.com/office/appforoffice/1.1"
+           xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+           xmlns:bt="http://schemas.microsoft.com/office/officeappbasictypes/1.0"
+           xmlns:ov="http://schemas.microsoft.com/office/taskpaneappversionoverrides"
+           xsi:type="TaskPaneApp">
+  <Id>5e6719d8-7fed-469f-b34b-377c61dc8a15</Id>
+  <Version>1.0.4.0</Version>
+  <ProviderName>1layerX</ProviderName>
+  <DefaultLocale>en-US</DefaultLocale>
+  <DisplayName DefaultValue="Hemsworth"/>
+  <Description DefaultValue="Multi-select dropdowns and the Submit plan, Submit approvals and Submit timesheet buttons."/>
+  <IconUrl DefaultValue="https://vaishnavipagadekal.github.io/hemsworth-excel-addin/icon-32.png"/>
+  <HighResolutionIconUrl DefaultValue="https://vaishnavipagadekal.github.io/hemsworth-excel-addin/icon-80.png"/>
+  <SupportUrl DefaultValue="https://vaishnavipagadekal.github.io/hemsworth-excel-addin/index.html"/>
+  <AppDomains>
+    <AppDomain>https://vaishnavipagadekal.github.io/hemsworth-excel-addin</AppDomain>
+  </AppDomains>
+  <Hosts>
+    <Host Name="Workbook"/>
+  </Hosts>
+  <Requirements>
+    <Sets DefaultMinVersion="1.1">
+      <Set Name="ExcelApi" MinVersion="1.9"/>
+      <Set Name="SharedRuntime" MinVersion="1.1"/>
+    </Sets>
+  </Requirements>
+  <DefaultSettings>
+    <SourceLocation DefaultValue="https://vaishnavipagadekal.github.io/hemsworth-excel-addin/index.html"/>
+  </DefaultSettings>
+  <Permissions>ReadWriteDocument</Permissions>
+  <VersionOverrides xmlns="http://schemas.microsoft.com/office/taskpaneappversionoverrides" xsi:type="VersionOverridesV1_0">
+    <Hosts>
+      <Host xsi:type="Workbook">
+        <Runtimes>
+          <Runtime resid="Pane.Url" lifetime="long"/>
+        </Runtimes>
+        <DesktopFormFactor>
+          <GetStarted>
+            <Title resid="GetStarted.Title"/>
+            <Description resid="GetStarted.Desc"/>
+            <LearnMoreUrl resid="Pane.Url"/>
+          </GetStarted>
+          <FunctionFile resid="Pane.Url"/>
+          <ExtensionPoint xsi:type="PrimaryCommandSurface">
+            <OfficeTab id="TabHome">
+              <Group id="MS.Group">
+                <Label resid="Group.Label"/>
+                <Icon>
+                  <bt:Image size="16" resid="Icon.16"/>
+                  <bt:Image size="32" resid="Icon.32"/>
+                  <bt:Image size="80" resid="Icon.80"/>
+                </Icon>
+                <Control xsi:type="Button" id="MS.Button">
+                  <Label resid="Button.Label"/>
+                  <Supertip>
+                    <Title resid="Button.Label"/>
+                    <Description resid="Button.Tip"/>
+                  </Supertip>
+                  <Icon>
+                    <bt:Image size="16" resid="Icon.16"/>
+                    <bt:Image size="32" resid="Icon.32"/>
+                    <bt:Image size="80" resid="Icon.80"/>
+                  </Icon>
+                  <Action xsi:type="ShowTaskpane">
+                    <TaskpaneId>Office.AutoShowTaskpaneWithDocument</TaskpaneId>
+                    <SourceLocation resid="Pane.Url"/>
+                  </Action>
+                </Control>
+              </Group>
+              <Group id="HW.Group">
+                <Label resid="Submit.Group"/>
+                <Icon>
+                  <bt:Image size="16" resid="Icon.16"/>
+                  <bt:Image size="32" resid="Icon.32"/>
+                  <bt:Image size="80" resid="Icon.80"/>
+                </Icon>
+                <Control xsi:type="Button" id="HW.submitPlan">
+                  <Label resid="submitPlan.Label"/>
+                  <Supertip>
+                    <Title resid="submitPlan.Label"/>
+                    <Description resid="submitPlan.Tip"/>
+                  </Supertip>
+                  <Icon>
+                    <bt:Image size="16" resid="Icon.plan.16"/>
+                    <bt:Image size="32" resid="Icon.plan.32"/>
+                    <bt:Image size="80" resid="Icon.plan.80"/>
+                  </Icon>
+                  <Action xsi:type="ExecuteFunction">
+                    <FunctionName>submitPlan</FunctionName>
+                  </Action>
+                </Control>
+                <Control xsi:type="Button" id="HW.submitApprovals">
+                  <Label resid="submitApprovals.Label"/>
+                  <Supertip>
+                    <Title resid="submitApprovals.Label"/>
+                    <Description resid="submitApprovals.Tip"/>
+                  </Supertip>
+                  <Icon>
+                    <bt:Image size="16" resid="Icon.approvals.16"/>
+                    <bt:Image size="32" resid="Icon.approvals.32"/>
+                    <bt:Image size="80" resid="Icon.approvals.80"/>
+                  </Icon>
+                  <Action xsi:type="ExecuteFunction">
+                    <FunctionName>submitApprovals</FunctionName>
+                  </Action>
+                </Control>
+                <Control xsi:type="Button" id="HW.submitTimesheet">
+                  <Label resid="submitTimesheet.Label"/>
+                  <Supertip>
+                    <Title resid="submitTimesheet.Label"/>
+                    <Description resid="submitTimesheet.Tip"/>
+                  </Supertip>
+                  <Icon>
+                    <bt:Image size="16" resid="Icon.timesheet.16"/>
+                    <bt:Image size="32" resid="Icon.timesheet.32"/>
+                    <bt:Image size="80" resid="Icon.timesheet.80"/>
+                  </Icon>
+                  <Action xsi:type="ExecuteFunction">
+                    <FunctionName>submitTimesheet</FunctionName>
+                  </Action>
+                </Control>
+              </Group>
+            </OfficeTab>
+          </ExtensionPoint>
+        </DesktopFormFactor>
+      </Host>
+    </Hosts>
+    <Resources>
+      <bt:Images>
+        <bt:Image id="Icon.plan.16" DefaultValue="https://vaishnavipagadekal.github.io/hemsworth-excel-addin/icon-plan-16.png"/>
+        <bt:Image id="Icon.plan.32" DefaultValue="https://vaishnavipagadekal.github.io/hemsworth-excel-addin/icon-plan-32.png"/>
+        <bt:Image id="Icon.plan.80" DefaultValue="https://vaishnavipagadekal.github.io/hemsworth-excel-addin/icon-plan-80.png"/>
+        <bt:Image id="Icon.approvals.16" DefaultValue="https://vaishnavipagadekal.github.io/hemsworth-excel-addin/icon-approvals-16.png"/>
+        <bt:Image id="Icon.approvals.32" DefaultValue="https://vaishnavipagadekal.github.io/hemsworth-excel-addin/icon-approvals-32.png"/>
+        <bt:Image id="Icon.approvals.80" DefaultValue="https://vaishnavipagadekal.github.io/hemsworth-excel-addin/icon-approvals-80.png"/>
+        <bt:Image id="Icon.timesheet.16" DefaultValue="https://vaishnavipagadekal.github.io/hemsworth-excel-addin/icon-timesheet-16.png"/>
+        <bt:Image id="Icon.timesheet.32" DefaultValue="https://vaishnavipagadekal.github.io/hemsworth-excel-addin/icon-timesheet-32.png"/>
+        <bt:Image id="Icon.timesheet.80" DefaultValue="https://vaishnavipagadekal.github.io/hemsworth-excel-addin/icon-timesheet-80.png"/>
+        <bt:Image id="Icon.16" DefaultValue="https://vaishnavipagadekal.github.io/hemsworth-excel-addin/icon-16.png"/>
+        <bt:Image id="Icon.32" DefaultValue="https://vaishnavipagadekal.github.io/hemsworth-excel-addin/icon-32.png"/>
+        <bt:Image id="Icon.80" DefaultValue="https://vaishnavipagadekal.github.io/hemsworth-excel-addin/icon-80.png"/>
+      </bt:Images>
+      <bt:Urls>
+        <bt:Url id="Pane.Url" DefaultValue="https://vaishnavipagadekal.github.io/hemsworth-excel-addin/index.html"/>
+      </bt:Urls>
+      <bt:ShortStrings>
+        <bt:String id="GetStarted.Title" DefaultValue="Multi-select is ready"/>
+        <bt:String id="Group.Label" DefaultValue="Multi-select"/>
+        <bt:String id="Button.Label" DefaultValue="Multi-select"/>
+        <bt:String id="Submit.Group" DefaultValue="Hemsworth"/>
+        <bt:String id="submitPlan.Label" DefaultValue="Submit plan"/>
+        <bt:String id="submitApprovals.Label" DefaultValue="Submit approvals"/>
+        <bt:String id="submitTimesheet.Label" DefaultValue="Submit timesheet"/>
+      </bt:ShortStrings>
+      <bt:LongStrings>
+        <bt:String id="GetStarted.Desc" DefaultValue="Pick values from the dropdown in States Operating In or List of Services; each pick adds to the cell, picking again removes it."/>
+        <bt:String id="Button.Tip" DefaultValue="Shows the multi-select status panel."/>
+        <bt:String id="submitPlan.Tip" DefaultValue="Saves the Capacity Planner plan to Plan Data."/>
+        <bt:String id="submitApprovals.Tip" DefaultValue="Saves the decisions on the Approvals tab."/>
+        <bt:String id="submitTimesheet.Tip" DefaultValue="Sends this date's timesheet to your Team Lead."/>
+      </bt:LongStrings>
+    </Resources>
+  </VersionOverrides>
+</OfficeApp>
