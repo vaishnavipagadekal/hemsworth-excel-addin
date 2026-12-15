@@ -6,7 +6,7 @@
  * v2.8: every save is read back before "✓" is shown; hours typed as text are accepted; project numbers are
  * saved as text so the client name resolves; a click in the wrong file does nothing; row limits match the sheets.
  */
-const HW_VERSION = '2.10';
+const HW_VERSION = '2.11';
 const HW_GO = 'Submit now';
 const HW_ROWS = 5003; // Billable and Non-Billable carry formulas down to this row
 let hwBusy = false;
@@ -168,6 +168,7 @@ async function hwApprovals(ctx) {
 
   // AA..AJ: member, hours, key, type, service, project, client, date, activity, note; AQ: key noted with the decision
   const block = (ws, first, decCol, remCol) => ({
+    ws, first, decCol, remCol,
     raw: hwLoad(ws.getRange(`AA${first}:AJ${first + 499}`)),
     dec: hwLoad(ws.getRange(`${decCol}${first}:${decCol}${first + 499}`)),
     rem: hwLoad(ws.getRange(`${remCol}${first}:${remCol}${first + 499}`)),
@@ -201,6 +202,27 @@ async function hwApprovals(ctx) {
     if (hit) return [hit[0], hit[1]];
     return [clean(client) || (/^HWI/.test(String(project)) ? 'Internal' : ''), clean(service) || (/^HWI/.test(String(project)) ? 'Internal' : '')];
   };
+
+  // AQ holds the entry each decision was typed for (a formula fills it). If the list moved since, that decision now sits
+  // beside a different line: save nothing, clear those decisions, and ask for them again.
+  const moved = b => {
+    const out = [];
+    for (let i = 0; i < 500; i++) {
+      const nk = String(b.noted.values[i][0]);
+      if (nk !== '' && nk !== String(b.raw.values[i][2])) out.push(i);
+    }
+    return out;
+  };
+  const mA = useAp ? moved(A) : []; const mN = useNc ? moved(N) : [];
+  if (mA.length + mN.length > 0) {
+    const wipe = (b, rows) => rows.forEach(i => {
+      b.ws.getRange(`${b.decCol}${b.first + i}`).values = [['']];
+      b.ws.getRange(`${b.remCol}${b.first + i}`).values = [['']];
+    });
+    try { wipe(A, mA); wipe(N, mN); await ctx.sync(); } catch (e) { /* the message below still stops the save */ }
+    await say(`⚠ NOT SAVED: the list changed after ${mA.length + mN.length} decision(s) were picked, so they were cleared. Check those lines and pick again`, false);
+    return;
+  }
 
   // Approval Data row: date, member, type, project, client, service, activity, hours, decision, remarks, stamp, key, history
   const data = []; let noRemark = 0; let stray = 0;
@@ -248,7 +270,6 @@ async function hwApprovals(ctx) {
   const step = async (label, fn) => { try { fn(); await ctx.sync(); } catch (e) { left.push(`${label} (${e.message})`); } };
   if (useAp) {
     await step('clear decisions', () => ap.getRange(`${ma[2]}${a0}:${lastCol}${a0 + 499}`).clear('Contents'));
-    await step('clear notes', () => ap.getRange(`AQ${a0}:AQ${a0 + 499}`).clear('Contents'));
     // the date box and "set every line" cell: nice to reset, never worth failing for (Excel refuses to clear the merged date box)
     for (const x of (isTax ? ['L22:M22', 'H1', 'J1'] : ['H1'])) {
       try { ap.getRange(x.split(':')[0]).values = [['']]; await ctx.sync(); } catch (e) {
@@ -258,7 +279,6 @@ async function hwApprovals(ctx) {
   }
   if (useNc) {
     await step('clear clarification decisions', () => nc.getRange(`${mn[2]}${n0}:${mn[3]}${n0 + 499}`).clear('Contents'));
-    await step('clear clarification notes', () => nc.getRange(`AQ${n0}:AQ${n0 + 499}`).clear('Contents'));
   }
   const okN = data.filter(r => r[8] === 'Approved').length;
   if (left.length > 0) { await say(`✓ Saved ${okN} approved, ${data.length - okN} need clarification. Clear the Decision cells yourself (${left.join('; ')}).`, false); return; }
