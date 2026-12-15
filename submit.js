@@ -6,7 +6,7 @@
  * v2.8: every save is read back before "✓" is shown; hours typed as text are accepted; project numbers are
  * saved as text so the client name resolves; a click in the wrong file does nothing; row limits match the sheets.
  */
-const HW_VERSION = '2.8';
+const HW_VERSION = '2.9';
 const HW_GO = 'Submit now';
 const HW_ROWS = 5003; // Billable and Non-Billable carry formulas down to this row
 let hwBusy = false;
@@ -177,14 +177,16 @@ async function hwApprovals(ctx) {
   const N = block(nc, n0, mn[2], mn[3]);
   const bulkR = isTax ? hwLoad(ap.getRange(ma[4].split(':')[0])) : null;
   const close = await hwOpen(ctx, [ap, nc, ad]);
-  const say = (t, good) => {
-    [[ap, useAp], [nc, useNc]].forEach(([sh, used]) => {
-      if (!used) return;
-      hwSay(sh, sh === nc ? 'C6' : (isTax ? 'G22' : 'D43'), t, good);
-      sh.getRange('D1').values = [['']];
-      sh.getRange('B3').values = [['']];
-    });
-    close();
+  const say = async (t, good) => {
+    try {
+      [[ap, useAp], [nc, useNc]].forEach(([sh, used]) => {
+        if (!used) return;
+        hwSay(sh, sh === nc ? 'C6' : (isTax ? 'G22' : 'D43'), t, good);
+        try { sh.getRange('B3').values = [['']]; } catch (e) { /* optional */ }
+      });
+      await ctx.sync();
+    } catch (e) { /* the message is a courtesy: the save itself is already verified */ }
+    try { close(); await ctx.sync(); } catch (e) { /* sheets stay open rather than fail the save */ }
   };
   // client and service by project number; old numbers like 270001-3000 are read as 270001
   const byProject = {};
@@ -224,9 +226,9 @@ async function hwApprovals(ctx) {
   };
   if (useAp) read(A, bulkR ? String(bulkR.values[0][0]).trim() : '', 'First');
   if (useNc) read(N, '', 'After clarification');
-  if (noRemark > 0) { say(`⚠ NOT SAVED: type a remark on the ${noRemark} red row(s)`, false); return; }
-  if (stray > 0) { say(`⚠ NOT SAVED: ${stray} remark(s) have no Decision`, false); return; }
-  if (data.length === 0) { say('⚠ NOT SAVED: pick a Decision first', false); return; }
+  if (noRemark > 0) { await say(`⚠ NOT SAVED: type a remark on the ${noRemark} red row(s)`, false); return; }
+  if (stray > 0) { await say(`⚠ NOT SAVED: ${stray} remark(s) have no Decision`, false); return; }
+  if (data.length === 0) { await say('⚠ NOT SAVED: pick a Decision first', false); return; }
 
   const stamp = hwNowIST();
   data.forEach(r => { r[10] = stamp; });
@@ -240,18 +242,22 @@ async function hwApprovals(ctx) {
   const backA = hwLoad(ad.getRange(`B4:N${end}`));
   await ctx.sync();
   const sameA = backA.values.every((r, i) => String(r[0]) === String(data[i][0]) && String(r[1]) === String(data[i][1]) && String(r[8]) === String(data[i][8]) && String(r[11]) === String(data[i][11]));
-  if (!sameA) { say('⚠ NOT CONFIRMED: the decisions are still on this page. Check Approval Data, then ask the admin', false); return; }
+  if (!sameA) { await say('⚠ NOT CONFIRMED: the decisions are still on this page. Check Approval Data, then ask the admin', false); return; }
+  // the decisions are saved and read back: now clear the page, step by step, so one failure cannot hide the others
+  const left = [];
+  const step = async (label, fn) => { try { fn(); await ctx.sync(); } catch (e) { left.push(`${label} (${e.message})`); } };
   if (useAp) {
-    ap.getRange(`${ma[2]}${a0}:${lastCol}${a0 + 499}`).clear('Contents');
-    ap.getRange(`AQ${a0}:AQ${a0 + 499}`).clear('Contents');
-    (isTax ? ['L22:M22', 'H1', 'J1'] : ['H1']).forEach(x => ap.getRange(x).clear('Contents'));
+    await step('clear decisions', () => ap.getRange(`${ma[2]}${a0}:${lastCol}${a0 + 499}`).clear('Contents'));
+    await step('clear notes', () => ap.getRange(`AQ${a0}:AQ${a0 + 499}`).clear('Contents'));
+    for (const x of (isTax ? ['L22:M22', 'H1', 'J1'] : ['H1'])) await step('clear ' + x, () => ap.getRange(x).clear('Contents'));
   }
   if (useNc) {
-    nc.getRange(`${mn[2]}${n0}:${mn[3]}${n0 + 499}`).clear('Contents');
-    nc.getRange(`AQ${n0}:AQ${n0 + 499}`).clear('Contents');
+    await step('clear clarification decisions', () => nc.getRange(`${mn[2]}${n0}:${mn[3]}${n0 + 499}`).clear('Contents'));
+    await step('clear clarification notes', () => nc.getRange(`AQ${n0}:AQ${n0 + 499}`).clear('Contents'));
   }
   const okN = data.filter(r => r[8] === 'Approved').length;
-  say(`✓ Submitted: ${okN} approved, ${data.length - okN} need clarification`, true);
+  if (left.length > 0) { await say(`✓ Saved ${okN} approved, ${data.length - okN} need clarification. Clear the Decision cells yourself (${left.join('; ')}).`, false); return; }
+  await say(`✓ Submitted: ${okN} approved, ${data.length - okN} need clarification`, true);
 }
 
 /* ---------------- member Timesheet → Billable / Non-Billable / Submit log ---------------- */
