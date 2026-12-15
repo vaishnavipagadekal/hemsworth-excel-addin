@@ -2,10 +2,28 @@
  * Hemsworth Submit buttons (ribbon: Home → Submit plan / Submit approvals / Submit timesheet).
  * Same rules as the cloud scripts (cloud_tracker.ts, cloud_timesheet.ts), run in the browser with the
  * user's own login: read everything once, work out the save, write once. Takes a few seconds.
- * All sheets are unprotected, so no protection handling here.
+ * Sheets may be protected (no password): they are opened for the write and locked again.
+ * v2.8: every save is read back before "✓" is shown; hours typed as text are accepted; project numbers are
+ * saved as text so the client name resolves; a click in the wrong file does nothing; row limits match the sheets.
  */
+const HW_VERSION = '2.8';
 const HW_GO = 'Submit now';
+const HW_ROWS = 5003; // Billable and Non-Billable carry formulas down to this row
 let hwBusy = false;
+
+// a number, also when it was typed as text ("8", "7,5", " 8 "); '' stays ''; anything else is NaN
+function hwNum(v) {
+  if (typeof v === 'number') return v;
+  const s = String(v == null ? '' : v).trim().replace(',', '.');
+  if (s === '') return '';
+  return /^-?\d+(\.\d+)?$/.test(s) ? Number(s) : NaN;
+}
+// write a project number as text: the Projects list holds text, and XLOOKUP needs the same type
+function hwSetText(ws, addr, value) {
+  const r = ws.getRange(addr);
+  r.numberFormat = [['@']];
+  r.values = [[String(value)]];
+}
 
 function hwNowIST() { return (Date.now() + 330 * 60000) / 86400000 + 25569; }
 function hwFmt(n) {
@@ -82,7 +100,7 @@ async function hwPlan(ctx) {
   if (data.length === 0) { say('⚠ Nothing to save. Fill Team member, Date, Project Number and Hours.', false); return; }
 
   // add under the last saved row: nothing is moved, and only the new rows get formulas
-  const used = pd.getRange('C4:C20003').getUsedRangeOrNullObject(true);
+  const used = pd.getRange('C4:C200003').getUsedRangeOrNullObject(true);
   used.load('rowIndex,rowCount');
   await ctx.sync();
   const start = used.isNullObject ? 4 : used.rowIndex + used.rowCount + 1;
@@ -114,6 +132,11 @@ async function hwPlan(ctx) {
   pd.getRange(`C${start}:H${end}`).values = data;
   pd.getRange(`O${start}:O${end}`).values = rem;
   pd.getRange(`Q${start}:Q${end}`).values = data.map(() => [stamp]);
+  await ctx.sync();
+  const backP = hwLoad(pd.getRange(`C${start}:H${end}`));
+  await ctx.sync();
+  const same = backP.values.every((r, i) => r.every((x, j) => String(x) === String(data[i][j])));
+  if (!same) { say('⚠ The save could not be confirmed. Your rows are still on this page. Check Plan Data, then ask the admin.', false); return; }
   ['B10:D22', 'J10:N22', 'H25:I25'].forEach(a => ws.getRange(a).clear('Contents'));
   say(`✓ Submitted ${data.length} row(s)${over > 0 ? `, ${over} over 8 h` : ''}`, true);
 }
@@ -213,6 +236,11 @@ async function hwApprovals(ctx) {
   ad.getRange(`B4:N${end}`).values = data;
   ad.getRange(`B4:B${end}`).numberFormat = data.map(() => ['dd-mmm-yyyy']);
   ad.getRange(`L4:L${end}`).numberFormat = data.map(() => ['dd-mmm-yyyy hh:mm']);
+  await ctx.sync();
+  const backA = hwLoad(ad.getRange(`B4:N${end}`));
+  await ctx.sync();
+  const sameA = backA.values.every((r, i) => String(r[0]) === String(data[i][0]) && String(r[1]) === String(data[i][1]) && String(r[8]) === String(data[i][8]) && String(r[11]) === String(data[i][11]));
+  if (!sameA) { say('⚠ NOT CONFIRMED: the decisions are still on this page. Check Approval Data, then ask the admin', false); return; }
   if (useAp) {
     ap.getRange(`${ma[2]}${a0}:${lastCol}${a0 + 499}`).clear('Contents');
     ap.getRange(`AQ${a0}:AQ${a0 + 499}`).clear('Contents');
@@ -243,7 +271,21 @@ function hwClearEntry(ts, L) {
 }
 async function hwTimesheet(ctx) {
   // the timesheet tabs are protected (no password): open them for the save, then lock them again
-  const tabs = ['Timesheet', 'Submit', 'Billable', 'Non-Billable'].map(n => ctx.workbook.worksheets.getItem(n));
+  const names = ['Timesheet', 'Submit', 'Billable', 'Non-Billable'];
+  const tabs = names.map(n => ctx.workbook.worksheets.getItemOrNullObject(n));
+  await ctx.sync();
+  const missing = names.filter((n, i) => tabs[i].isNullObject);
+  if (missing.length > 0) { // a tab was renamed or deleted: say so on the Timesheet instead of failing silently
+    const ts = tabs[0];
+    if (!ts.isNullObject) {
+      const c4 = hwLoad(ts.getRange('C4'));
+      const lock = await hwOpen(ctx, [ts]);
+      await ctx.sync();
+      ts.getRange('P9:P10').values = [[c4.values[0][0]], [`The ${missing.join(', ')} tab is missing. Ask the admin. Nothing was saved.`]];
+      lock();
+    }
+    return;
+  }
   const close = await hwOpen(ctx, tabs);
   try { await hwTimesheetSave(ctx); } finally { close(); await ctx.sync(); }
 }
@@ -256,8 +298,8 @@ async function hwTimesheetSave(ctx) {
   const gate = hwLoad(ts.getRange('M4'));
   const c4 = hwLoad(ts.getRange('C4'));
   const bcol = hwLoad(ts.getRange('B10:B200'));
-  const bvR = hwLoad(bws.getRange('C4:N3003'));
-  const nvR = hwLoad(nws.getRange('C4:I2003'));
+  const bvR = hwLoad(bws.getRange(`C4:N${HW_ROWS}`));
+  const nvR = hwLoad(nws.getRange(`C4:I${HW_ROWS}`));
   const logR = hwLoad(sub.getRange('B15:G1014'));
   // E6 shows P10 while C4 still holds the date in P9
   const say = msg => { ts.getRange('P9:P10').values = [[c4.values[0][0]], [msg]]; };
@@ -293,24 +335,24 @@ async function hwTimesheetSave(ctx) {
     b.rows.forEach((r, i) => {
       const row = b.first + i;
       const proj = String(r[0]).trim(); const act = String(r[2]).trim();
-      const h = r[5]; const done = hwDone(r[6]); const rem = String(r[7]).trim();
-      if (String(h) === '') {
+      const h = hwNum(r[5]); const done = hwDone(r[6]); const rem = String(r[7]).trim();
+      if (h === '') {
         if (done) problem = problem || `Row ${row}: put the hours you worked on it to mark it Done.`;
         else if (rem !== '') problem = problem || `Row ${row}: remarks but no hours.`;
-        else if (b.first === L.o1 && (proj !== '' || act !== '')) problem = problem || `Row ${row}: put the hours, or clear the line.`;
+        else if ((!L.o1 || b.first === L.o1) && (proj !== '' || act !== '')) problem = problem || `Row ${row}: put the hours, or clear the line.`;
         return;
       }
       if (proj === '' || act === '') { problem = problem || `Row ${row}: pick the project and the activity.`; return; }
-      if (typeof h !== 'number' || h < 0 || h > 24) { problem = problem || `Row ${row}: hours must be a number from 0 to 24.`; return; }
+      if (typeof h !== 'number' || isNaN(h) || h < 0 || h > 24) { problem = problem || `Row ${row}: hours must be a number from 0 to 24.`; return; }
       const k = `${proj}|${act}`; const o = bill[k];
       if (o) { o.h += h; o.done = o.done || done; o.rem = [o.rem, rem].filter(x => x !== '').join('; '); }
       else bill[k] = { proj, act, h, done, rem };
     });
   });
   nr.values.forEach((r, i) => {
-    const code = String(r[0]).trim(); const h = r[1]; const rem = String(r[2]).trim();
-    if (code === '' && String(h) === '' && rem === '') return;
-    if (code === '' || typeof h !== 'number' || h < 0 || h > 24) { problem = problem || `Non-billable row ${i + 10}: pick a code and put hours (0 removes a saved line).`; return; }
+    const code = String(r[0]).trim(); const h = hwNum(r[1]); const rem = String(r[2]).trim();
+    if (code === '' && h === '' && rem === '') return;
+    if (code === '' || typeof h !== 'number' || isNaN(h) || h < 0 || h > 24) { problem = problem || `Non-billable row ${i + 10}: pick a code and put hours (0 removes a saved line).`; return; }
     const o = nb[code];
     if (o) { o.h += h; o.rem = [o.rem, rem].filter(x => x !== '').join('; '); }
     else nb[code] = { code, h, rem };
@@ -350,7 +392,7 @@ async function hwTimesheetSave(ctx) {
   });
   if (free < 0) { say('The submission log is full. Ask the admin. Nothing was saved.'); return; }
 
-  const now = hwNowIST(); let doneN = 0;
+  const now = hwNowIST(); let doneN = 0; const wrote = [];
   bKeys.forEach(k => {
     const t = bill[k]; const o = bOld[k];
     if (o) {
@@ -365,9 +407,11 @@ async function hwTimesheetSave(ctx) {
       bws.getRange(`M${r}:N${r}`).values = [[t.done || o.done, now]];
     } else if (t.h > 0) {
       const r = bFree.shift();
-      bws.getRange(`C${r}:D${r}`).values = [[d, t.proj]];
+      bws.getRange(`C${r}`).values = [[d]];
+      hwSetText(bws, `D${r}`, t.proj);
       bws.getRange(`H${r}:J${r}`).values = [[t.act, t.h, t.rem]];
       bws.getRange(`M${r}:N${r}`).values = [[t.done, now]];
+      wrote.push({ ws: 'b', r, key: [d, t.proj, t.act, t.h] });
     }
     if (t.done) doneN++;
   });
@@ -386,10 +430,25 @@ async function hwTimesheetSave(ctx) {
       const r = nFree.shift();
       nws.getRange(`C${r}:F${r}`).values = [[d, t.code, t.h, t.rem]];
       nws.getRange(`I${r}`).values = [[now]];
+      wrote.push({ ws: 'n', r, key: [d, t.code, t.h] });
     }
   });
   prev.forEach(r => { sub.getRange(`G${r}`).values = [['Reopened']]; });
   sub.getRange(`B${free}:G${free}`).values = [[d, billH, nbH, total, now, 'Submitted']];
+  await ctx.sync();
+  // read back what was written: never show "✓" for a save that did not land
+  const backLog = hwLoad(sub.getRange(`B${free}:G${free}`));
+  const back = wrote.map(w => ({ w, rg: hwLoad(w.ws === 'b' ? bws.getRange(`C${w.r}:J${w.r}`) : nws.getRange(`C${w.r}:F${w.r}`)) }));
+  await ctx.sync();
+  const lg = backLog.values[0];
+  let ok = lg[0] === d && lg[5] === 'Submitted' && Math.abs(Number(lg[3]) - total) < 0.001;
+  back.forEach(({ w, rg }) => {
+    const v = rg.values[0];
+    const got = w.ws === 'b' ? [v[0], String(v[1]), v[5], v[6]] : [v[0], String(v[1]), v[2]];
+    const want = w.key.map((x, i) => (i === 1 ? String(x) : x));
+    if (got.some((x, i) => typeof want[i] === 'number' ? Math.abs(Number(x) - want[i]) > 0.001 : String(x) !== String(want[i]))) ok = false;
+  });
+  if (!ok) { say('⚠ The save could not be confirmed. Your entries are still on this page. Check the Billable tab, then ask the admin. '); return; }
   hwClearEntry(ts, L);
   say(`✓ ${total}h saved for ${hwFmt(d).slice(0, -5).replace('-', ' ')} and sent to your Team Lead${doneN > 0 ? ` · ${doneN} marked Done` : ''}`);
 }
@@ -404,6 +463,11 @@ function hwCommand(fn, sheetName) {
         const ws = ctx.workbook.worksheets.getItemOrNullObject(sheetName);
         await ctx.sync();
         if (ws.isNullObject) return; // button pressed in a workbook without that tab
+        // the right file only: a member file also has a hidden 'Approvals' tab, a tracker has no 'Submit' tab
+        const need = { 'Capacity Planner': ['Plan Data'], Approvals: ['Approval Data', 'Need Clarification'], Timesheet: ['Billable', 'Non-Billable'] }[sheetName] || [];
+        const have = need.map(n => ctx.workbook.worksheets.getItemOrNullObject(n));
+        await ctx.sync();
+        if (have.some(x => x.isNullObject)) return;
         let target = ws; let where = sheetName;
         if (sheetName === 'Approvals') {
           const act = ctx.workbook.worksheets.getActiveWorksheet();
@@ -443,7 +507,7 @@ function hwCommand(fn, sheetName) {
   };
 }
 
-if (typeof module !== 'undefined') module.exports = { hwLayout, hwFmt, hwDone, hwPlan, hwApprovals, hwCommand };
+if (typeof module !== 'undefined') module.exports = { hwLayout, hwFmt, hwDone, hwNum, hwPlan, hwApprovals, hwTimesheet, hwCommand };
 
 if (typeof Office !== 'undefined') {
   Office.onReady(() => {
