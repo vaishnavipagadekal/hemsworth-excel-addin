@@ -6,7 +6,7 @@
  * v2.8: every save is read back before "✓" is shown; hours typed as text are accepted; project numbers are
  * saved as text so the client name resolves; a click in the wrong file does nothing; row limits match the sheets.
  */
-const HW_VERSION = '2.9';
+const HW_VERSION = '2.10';
 const HW_GO = 'Submit now';
 const HW_ROWS = 5003; // Billable and Non-Billable carry formulas down to this row
 let hwBusy = false;
@@ -249,7 +249,12 @@ async function hwApprovals(ctx) {
   if (useAp) {
     await step('clear decisions', () => ap.getRange(`${ma[2]}${a0}:${lastCol}${a0 + 499}`).clear('Contents'));
     await step('clear notes', () => ap.getRange(`AQ${a0}:AQ${a0 + 499}`).clear('Contents'));
-    for (const x of (isTax ? ['L22:M22', 'H1', 'J1'] : ['H1'])) await step('clear ' + x, () => ap.getRange(x).clear('Contents'));
+    // the date box and "set every line" cell: nice to reset, never worth failing for (Excel refuses to clear the merged date box)
+    for (const x of (isTax ? ['L22:M22', 'H1', 'J1'] : ['H1'])) {
+      try { ap.getRange(x.split(':')[0]).values = [['']]; await ctx.sync(); } catch (e) {
+        try { ap.getRange(x).clear('Contents'); await ctx.sync(); } catch (e2) { /* leave it */ }
+      }
+    }
   }
   if (useNc) {
     await step('clear clarification decisions', () => nc.getRange(`${mn[2]}${n0}:${mn[3]}${n0 + 499}`).clear('Contents'));
