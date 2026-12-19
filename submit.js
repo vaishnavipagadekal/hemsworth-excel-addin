@@ -6,7 +6,7 @@
  * v2.8: every save is read back before "✓" is shown; hours typed as text are accepted; project numbers are
  * saved as text so the client name resolves; a click in the wrong file does nothing; row limits match the sheets.
  */
-const HW_VERSION = '2.11';
+const HW_VERSION = '2.13';
 const HW_GO = 'Submit now';
 const HW_ROWS = 5003; // Billable and Non-Billable carry formulas down to this row
 let hwBusy = false;
@@ -18,6 +18,8 @@ function hwNum(v) {
   if (s === '') return '';
   return /^-?\d+(\.\d+)?$/.test(s) ? Number(s) : NaN;
 }
+// the project cell may hold "270001 - Client name" (dropdown) or just the number; keep the number
+function hwProj(v) { return String(v == null ? '' : v).split(' - ')[0].trim(); }
 // write a project number as text: the Projects list holds text, and XLOOKUP needs the same type
 function hwSetText(ws, addr, value) {
   const r = ws.getRange(addr);
@@ -77,9 +79,12 @@ async function hwPlan(ctx) {
   const wb = ctx.workbook;
   const ws = wb.worksheets.getItem('Capacity Planner');
   const pd = wb.worksheets.getItem('Plan Data');
-  // B member, C date, D project, J hours, K activity, M remarks, O check
+  // Accounting: B member, C date, D project, J hours, K activity, M remarks, O check
+  // Tax / Audit (C9 = "From"): B member, C from, D to, E project, J total hours, K activity, M remarks, O check
   const form = hwLoad(ws.getRange('B10:Q22'));
+  const hdr = hwLoad(ws.getRange('C9'));
   const close = await hwOpen(ctx, [ws, pd]);
+  const span = String(hdr.values[0][0]).trim() === 'From';
   const say = (t, good) => {
     hwSay(ws, 'D8', t, good);
     ws.getRange('F1').values = [['']];
@@ -89,15 +94,16 @@ async function hwPlan(ctx) {
 
   const data = []; const rem = []; let bad = 0; let over = 0;
   form.values.forEach(r => {
-    if (String(r[0]) === '' && String(r[1]) === '' && String(r[2]) === '' && String(r[8]) === '') return;
+    if (String(r[0]) === '' && String(r[1]) === '' && String(r[2]) === '' && String(r[8]) === '' && (!span || String(r[3]) === '')) return;
     const c = String(r[13]);
     if (c.indexOf('✓') !== 0 && c.indexOf('ℹ') !== 0) { bad++; return; }
     if (c.indexOf('ℹ') === 0) over++;
-    data.push([Number(r[2]), String(r[0]), String(r[9]), Number(r[1]), Number(r[1]), Number(r[8])]);
+    if (span) data.push([Number(hwProj(r[3])), String(r[0]), String(r[9]), Number(r[1]), Number(r[2]), Number(r[8])]);
+    else data.push([Number(hwProj(r[2])), String(r[0]), String(r[9]), Number(r[1]), Number(r[1]), Number(r[8])]);
     rem.push([String(r[11])]);
   });
   if (bad > 0) { say(`⚠ ${bad} row(s) have a ⚠ in Check. Fix them, then submit again. Nothing was saved.`, false); return; }
-  if (data.length === 0) { say('⚠ Nothing to save. Fill Team member, Date, Project Number and Hours.', false); return; }
+  if (data.length === 0) { say(span ? '⚠ Nothing to save. Fill Team member, From, To, Project Number and Total hours.' : '⚠ Nothing to save. Fill Team member, Date, Project Number and Hours.', false); return; }
 
   // add under the last saved row: nothing is moved, and only the new rows get formulas
   const used = pd.getRange('C4:C200003').getUsedRangeOrNullObject(true);
@@ -137,7 +143,7 @@ async function hwPlan(ctx) {
   await ctx.sync();
   const same = backP.values.every((r, i) => r.every((x, j) => String(x) === String(data[i][j])));
   if (!same) { say('⚠ The save could not be confirmed. Your rows are still on this page. Check Plan Data, then ask the admin.', false); return; }
-  ['B10:D22', 'J10:N22', 'H25:I25'].forEach(a => ws.getRange(a).clear('Contents'));
+  [span ? 'B10:E22' : 'B10:D22', 'J10:N22', 'H25:I25'].forEach(a => ws.getRange(a).clear('Contents'));
   say(`✓ Submitted ${data.length} row(s)${over > 0 ? `, ${over} over 8 h` : ''}`, true);
 }
 
@@ -365,7 +371,7 @@ async function hwTimesheetSave(ctx) {
   blocks.forEach(b => {
     b.rows.forEach((r, i) => {
       const row = b.first + i;
-      const proj = String(r[0]).trim(); const act = String(r[2]).trim();
+      const proj = hwProj(r[0]); const act = String(r[2]).trim();
       const h = hwNum(r[5]); const done = hwDone(r[6]); const rem = String(r[7]).trim();
       if (h === '') {
         if (done) problem = problem || `Row ${row}: put the hours you worked on it to mark it Done.`;
