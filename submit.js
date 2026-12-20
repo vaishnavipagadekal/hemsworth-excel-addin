@@ -5,8 +5,12 @@
  * Sheets may be protected (no password): they are opened for the write and locked again.
  * v2.8: every save is read back before "✓" is shown; hours typed as text are accepted; project numbers are
  * saved as text so the client name resolves; a click in the wrong file does nothing; row limits match the sheets.
+ * v2.14: columns are found by their header text (Priority, Duration, Project Number - Client Name can be added or
+ * moved without touching this code); new rows go on TOP of Plan Data / Approval Data (blank rows are closed up, rows
+ * are inserted under the first row, nothing is overwritten); durations are hh:mm; status messages are cleared when
+ * the file opens or the page is edited; timesheets without projects (HR, Finance, IT) save into Non-Billable by activity.
  */
-const HW_VERSION = '2.13';
+const HW_VERSION = '2.14';
 const HW_GO = 'Submit now';
 const HW_ROWS = 5003; // Billable and Non-Billable carry formulas down to this row
 let hwBusy = false;
@@ -64,6 +68,87 @@ async function hwSpot(ctx, ws, name) {
   return String(meta.values[0][0]).split('|')[4] ? 'G22' : 'D43';
 }
 
+
+/* ---------------- v2.14 helpers: headers, durations, room at the top of a table ---------------- */
+const hwNorm = s => String(s == null ? '' : s).replace(/\s+/g, ' ').trim().toLowerCase();
+function hwCol(i) { let s = ''; let n = i + 1; while (n > 0) { const m = (n - 1) % 26; s = String.fromCharCode(65 + m) + s; n = Math.floor((n - 1) / 26); } return s; }
+function hwIdx(letters) { let n = 0; for (const ch of letters) n = n * 26 + ch.charCodeAt(0) - 64; return n - 1; }
+// index of the first header equal to one of `names`, else the first header containing `contains`; -1 when there is none
+function hwFind(heads, names, contains) {
+  const h = heads.map(hwNorm);
+  for (const n of names) { const i = h.indexOf(n); if (i >= 0) return i; }
+  if (contains) for (let i = 0; i < h.length; i++) if (h[i].indexOf(contains) >= 0) return i;
+  return -1;
+}
+// a duration as hours: "1:30" / "01:30", a time value (0.0625 = 1:30), or plain hours (1.5, 8). '' stays ''; anything else NaN
+function hwDur(v) {
+  if (typeof v === 'number') {
+    if (v < 0) return NaN;
+    if (v < 1) return Math.round(v * 1440) / 60;
+    return v <= 24 ? v : NaN;
+  }
+  const s = String(v == null ? '' : v).trim();
+  if (s === '') return '';
+  const m = /^(\d{1,2}):([0-5]\d)(:[0-5]\d)?$/.exec(s);
+  if (m) return (Number(m[1]) * 60 + Number(m[2])) / 60;
+  return hwNum(s);
+}
+function hwPlanMap(heads) {
+  return {
+    member: hwFind(heads, ['team member']),
+    from: hwFind(heads, ['date', 'from']),
+    to: hwFind(heads, ['to']),
+    project: hwFind(heads, ['project number'], 'project'),
+    hours: hwFind(heads, ['hours', 'total hours']),
+    duration: hwFind(heads, ['duration', 'duration (hh:mm)'], 'duration'),
+    activity: hwFind(heads, ['activity']),
+    remarks: hwFind(heads, ['remarks']),
+    check: hwFind(heads, ['check']),
+    priority: hwFind(heads, ['priority']),
+  };
+}
+function hwPdMap(heads) {
+  return {
+    sno: hwFind(heads, ['s. no.', 's.no.', 's. no']),
+    project: hwFind(heads, ['project number']),
+    member: hwFind(heads, ['team member']),
+    activity: hwFind(heads, ['activity']),
+    start: hwFind(heads, ['planned start date']),
+    end: hwFind(heads, ['planned end date']),
+    hours: hwFind(heads, ['total hours']),
+    duration: hwFind(heads, ['duration'], 'duration'),
+    remarks: hwFind(heads, ['remarks']),
+    booked: hwFind(heads, ['booked on']),
+    priority: hwFind(heads, ['priority']),
+  };
+}
+const hwMsgText = v => /^(✓|⚠|ℹ|Saving…)/.test(String(v == null ? '' : v).trim());
+
+/* Room for n new rows at the TOP of a table (newest first) without touching what is saved.
+ * If the first n rows are empty they are used as they are. Otherwise n rows are inserted UNDER the first row (so
+ * formulas that point at the table keep covering it), the first row is copied below them, and the copy is read back
+ * before anything is placed on top. Returns '' when there is room, or the reason it could not be made. */
+async function hwTop(ctx, ws, first, n, lastCol, keys) {
+  const kIdx = keys.map(hwIdx);
+  const lo = Math.min(...kIdx); const hi = Math.max(...kIdx);
+  const probe = hwLoad(ws.getRange(`${hwCol(lo)}${first}:${hwCol(hi)}${first + n - 1}`));
+  const old = hwLoad(ws.getRange(`${hwCol(lo)}${first}:${hwCol(hi)}${first}`));
+  await ctx.sync();
+  if (!probe.values.some(r => kIdx.some(k => String(r[k - lo]) !== ''))) return '';
+  ws.getRange(`${first + 1}:${first + n}`).insert('Down');
+  await ctx.sync();
+  ws.getRange(`A${first + n}:${lastCol}${first + n}`).copyFrom(ws.getRange(`A${first}:${lastCol}${first}`), 'All');
+  await ctx.sync();
+  const copy = hwLoad(ws.getRange(`${hwCol(lo)}${first + n}:${hwCol(hi)}${first + n}`));
+  await ctx.sync();
+  if (!kIdx.every(k => String(copy.values[0][k - lo]) === String(old.values[0][k - lo]))) {
+    ws.getRange(`${first + 1}:${first + n}`).delete('Up');
+    await ctx.sync();
+    return 'the saved rows could not be moved safely, so nothing was changed';
+  }
+  return '';
+}
+
 /* sheets may be protected (no password): open them for the write and close them again */
 async function hwOpen(ctx, sheets) {
   sheets.forEach(s => s.protection.load('protected,options'));
@@ -79,72 +164,108 @@ async function hwPlan(ctx) {
   const wb = ctx.workbook;
   const ws = wb.worksheets.getItem('Capacity Planner');
   const pd = wb.worksheets.getItem('Plan Data');
-  // Accounting: B member, C date, D project, J hours, K activity, M remarks, O check
-  // Tax / Audit (C9 = "From"): B member, C from, D to, E project, J total hours, K activity, M remarks, O check
-  const form = hwLoad(ws.getRange('B10:Q22'));
-  const hdr = hwLoad(ws.getRange('C9'));
+  const FIRST = 10; const LAST = 22; const PD_LAST = 5003;
+  // every column is found by its header text, so Priority / Duration / Project - Client can be added or moved
+  const hdr = hwLoad(ws.getRange('B9:Z9'));
+  const form = hwLoad(ws.getRange(`B${FIRST}:Z${LAST}`));
+  const pdh = hwLoad(pd.getRange('A3:AF3'));
   const close = await hwOpen(ctx, [ws, pd]);
-  const span = String(hdr.values[0][0]).trim() === 'From';
   const say = (t, good) => {
     hwSay(ws, 'D8', t, good);
     ws.getRange('F1').values = [['']];
     ws.getRange('B23').values = [['']];
     close();
   };
+  const H = hwPlanMap(hdr.values[0]);
+  const P = hwPdMap(pdh.values[0]);
+  // a heading that cannot be found falls back to where the column has always been, so older layouts keep working
+  const spanOld = String(hdr.values[0][1]).trim() === 'From';
+  const legacyH = { member: 0, from: 1, to: spanOld ? 2 : -1, project: spanOld ? 3 : 2, hours: 8, activity: 9, remarks: 11, check: 13 };
+  Object.keys(legacyH).forEach(k => { if (H[k] < 0 && !(k === 'hours' && H.duration >= 0)) H[k] = legacyH[k]; });
+  const legacyP = { sno: 1, project: 2, member: 3, activity: 4, start: 5, end: 6, hours: 7, remarks: 14, booked: 16 };
+  Object.keys(legacyP).forEach(k => { if (P[k] < 0) P[k] = legacyP[k]; });
+  if (H.member < 0 || H.from < 0 || H.project < 0 || (H.hours < 0 && H.duration < 0)) { say('⚠ The planner headings were not found (Team member, Date, Project Number, Hours). Nothing was saved.', false); return; }
+  if (P.project < 0 || P.member < 0 || P.start < 0 || P.hours < 0) { say('⚠ Plan Data headings were not found. Nothing was saved.', false); return; }
+  const span = H.to >= 0;
+  if (H.priority >= 0 && P.priority < 0) { say('⚠ Plan Data has no Priority column. Nothing was saved.', false); return; }
 
-  const data = []; const rem = []; let bad = 0; let over = 0;
+  const rows = []; let bad = 0; let over = 0; let noPriority = 0; let noHours = 0;
   form.values.forEach(r => {
-    if (String(r[0]) === '' && String(r[1]) === '' && String(r[2]) === '' && String(r[8]) === '' && (!span || String(r[3]) === '')) return;
-    const c = String(r[13]);
+    const get = k => (H[k] >= 0 ? r[H[k]] : '');
+    const blank = ['member', 'from', 'to', 'project', 'hours', 'duration', 'priority'].every(k => String(get(k)) === '');
+    if (blank) return;
+    const c = String(get('check'));
     if (c.indexOf('✓') !== 0 && c.indexOf('ℹ') !== 0) { bad++; return; }
     if (c.indexOf('ℹ') === 0) over++;
-    if (span) data.push([Number(hwProj(r[3])), String(r[0]), String(r[9]), Number(r[1]), Number(r[2]), Number(r[8])]);
-    else data.push([Number(hwProj(r[2])), String(r[0]), String(r[9]), Number(r[1]), Number(r[1]), Number(r[8])]);
-    rem.push([String(r[11])]);
+    const hrs = H.duration >= 0 && String(get('duration')) !== '' ? hwDur(get('duration')) : hwNum(get('hours'));
+    if (typeof hrs !== 'number' || isNaN(hrs) || hrs <= 0) { noHours++; return; }
+    const pr = String(get('priority')).trim();
+    if (H.priority >= 0 && pr === '') { noPriority++; return; }
+    const pj = hwProj(get('project'));
+    rows.push({
+      project: /^\d+$/.test(pj) ? Number(pj) : pj, member: String(get('member')), activity: String(get('activity')),
+      start: Number(get('from')), end: Number(span ? get('to') : get('from')), hours: hrs, remarks: String(get('remarks')), priority: pr,
+    });
   });
   if (bad > 0) { say(`⚠ ${bad} row(s) have a ⚠ in Check. Fix them, then submit again. Nothing was saved.`, false); return; }
-  if (data.length === 0) { say(span ? '⚠ Nothing to save. Fill Team member, From, To, Project Number and Total hours.' : '⚠ Nothing to save. Fill Team member, Date, Project Number and Hours.', false); return; }
+  if (noHours > 0) { say(`⚠ ${noHours} row(s) have no ${H.duration >= 0 ? 'Duration' : 'Hours'}. Nothing was saved.`, false); return; }
+  if (noPriority > 0) { say(`⚠ Pick a Priority (High or Moderate) on ${noPriority} row(s). Nothing was saved.`, false); return; }
+  if (rows.length === 0) { say(span ? '⚠ Nothing to save. Fill Team member, From, To, Project Number and Hours.' : '⚠ Nothing to save. Fill Team member, Date, Project Number and Hours.', false); return; }
+  const N = rows.length;
 
-  // add under the last saved row: nothing is moved, and only the new rows get formulas
-  const used = pd.getRange('C4:C200003').getUsedRangeOrNullObject(true);
-  used.load('rowIndex,rowCount');
+  // what is in Plan Data now: which rows are used, and a row of formulas to copy
+  const pc = k => hwCol(P[k]);
+  const projCol = hwLoad(pd.getRange(`${pc('project')}4:${pc('project')}${PD_LAST}`));
+  const memCol = hwLoad(pd.getRange(`${pc('member')}4:${pc('member')}${PD_LAST}`));
+  const fmCol = pd.getRange(`B4:B${PD_LAST}`); fmCol.load('formulas');
   await ctx.sync();
-  const start = used.isNullObject ? 4 : used.rowIndex + used.rowCount + 1;
-  const end = start + data.length - 1;
+  const used = projCol.values.map((r, i) => String(r[0]) !== '' || String(memCol.values[i][0]) !== '');
+  let lastUsed = -1; used.forEach((u, i) => { if (u) lastUsed = i; });
+  let tr = -1;
+  for (let i = 0; i < fmCol.formulas.length; i++) { if (String(fmCol.formulas[i][0]).charAt(0) === '=' && (used[i] || tr < 0)) { tr = i; if (used[i]) break; } }
+  if (tr < 0) { say('⚠ Plan Data has no formula row. Nothing was saved.', false); return; }
+  let width = 0; pdh.values[0].forEach((h, i) => { if (String(h) !== '') width = i + 1; });
+  const LC = hwCol(width - 1);
+  const templ = pd.getRange(`A${tr + 4}:${LC}${tr + 4}`); templ.load('formulasR1C1');
+  await ctx.sync();
+  const formulas = templ.formulasR1C1[0].slice();
+
+  // blank rows between saved rows are closed up (deleting an empty row loses nothing)
+  if (lastUsed >= 0) {
+    const runs = []; let i = 0;
+    while (i <= lastUsed) { if (!used[i]) { let j = i; while (j + 1 <= lastUsed && !used[j + 1]) j++; runs.push([i + 4, j + 4]); i = j + 1; } else i++; }
+    runs.reverse().forEach(([a, b]) => pd.getRange(`${a}:${b}`).delete('Up'));
+    if (runs.length) await ctx.sync();
+  }
+  const saved = lastUsed < 0 ? 0 : used.filter(Boolean).length;
+  const keys = ['project', 'member', 'start'].filter(k => P[k] >= 0).map(k => hwCol(P[k]));
+  const room = saved === 0 ? '' : await hwTop(ctx, pd, 4, N, LC, keys);
+  if (room) { say(`⚠ ${room}. Your rows are still on this page.`, false); return; }
+
+  // the new rows are written as values; formula columns get the formulas of a saved row
+  const end = 3 + N;
+  const inputs = new Set(['project', 'member', 'activity', 'start', 'end', 'hours', 'duration', 'remarks', 'booked', 'priority'].filter(k => P[k] >= 0).map(k => P[k]));
+  formulas.forEach((f, j) => {
+    if (String(f).charAt(0) !== '=' || inputs.has(j)) return;
+    pd.getRange(`${hwCol(j)}4:${hwCol(j)}${end}`).formulasR1C1 = rows.map(() => [f]);
+  });
   const stamp = hwNowIST();
-  // formulas come from the lowest row that has them; any saved row without them gets them too
-  const marks = pd.getRange(`B4:B${Math.max(4, start - 1)}`);
-  marks.load('formulas');
-  const inputs = pd.getRange(`C4:C${Math.max(4, start - 1)}`);
-  inputs.load('values');
+  const put = (k, fn) => { if (P[k] >= 0) pd.getRange(`${pc(k)}4:${pc(k)}${end}`).values = rows.map(r => [fn(r)]); };
+  put('project', r => r.project); put('member', r => r.member); put('activity', r => r.activity);
+  put('start', r => r.start); put('end', r => r.end); put('hours', r => r.hours);
+  put('duration', r => r.hours / 24); put('remarks', r => r.remarks); put('booked', () => stamp); put('priority', r => r.priority);
   await ctx.sync();
-  let from = 0; const bare = [];
-  marks.formulas.forEach((f, i) => {
-    if (String(f[0]).charAt(0) === '=') from = i + 4;
-    else if (String(inputs.values[i][0]) !== '') bare.push(i + 4);
-  });
-  if (!from) { say('⚠ Plan Data has no formula row. Nothing was saved.', false); return; }
-  const head = pd.getRange(`B${from}:T${from}`);
-  head.load('formulas');
+  // read back: never show "✓" for a save that did not land
+  const checks = [['project', 'project'], ['member', 'member'], ['activity', 'activity'], ['start', 'start'], ['end', 'end'], ['hours', 'hours'], ['priority', 'priority']]
+    .filter(([k]) => P[k] >= 0).map(([k, f]) => [f, hwLoad(pd.getRange(`${pc(k)}4:${pc(k)}${end}`))]);
   await ctx.sync();
-  const fill = (first, last) => head.formulas[0].forEach((f, i) => {
-    if (String(f).charAt(0) !== '=') return;
-    const L = String.fromCharCode(66 + i);
-    pd.getRange(`${L}${first}:${L}${last}`).copyFrom(pd.getRange(`${L}${from}`), 'Formulas');
-  });
-  pd.getRange(`B${start}:T${end}`).copyFrom(pd.getRange(`B${from}:T${from}`), 'Formats');
-  fill(start, end);
-  bare.forEach(r => fill(r, r));
-  pd.getRange(`C${start}:H${end}`).values = data;
-  pd.getRange(`O${start}:O${end}`).values = rem;
-  pd.getRange(`Q${start}:Q${end}`).values = data.map(() => [stamp]);
-  await ctx.sync();
-  const backP = hwLoad(pd.getRange(`C${start}:H${end}`));
-  await ctx.sync();
-  const same = backP.values.every((r, i) => r.every((x, j) => String(x) === String(data[i][j])));
+  const same = checks.every(([f, rg]) => rg.values.every((v, i) => (typeof rows[i][f] === 'number' ? Math.abs(Number(v[0]) - rows[i][f]) < 0.001 : String(v[0]) === String(rows[i][f]))));
   if (!same) { say('⚠ The save could not be confirmed. Your rows are still on this page. Check Plan Data, then ask the admin.', false); return; }
-  [span ? 'B10:E22' : 'B10:D22', 'J10:N22', 'H25:I25'].forEach(a => ws.getRange(a).clear('Contents'));
-  say(`✓ Submitted ${data.length} row(s)${over > 0 ? `, ${over} over 8 h` : ''}`, true);
+  // clear what was typed (only the input columns), then the message
+  ['member', 'from', 'to', 'project', 'hours', 'duration', 'activity', 'remarks', 'priority'].forEach(k => {
+    if (H[k] >= 0) ws.getRange(`${hwCol(1 + H[k])}${FIRST}:${hwCol(1 + H[k])}${LAST}`).clear('Contents');
+  });
+  say(`✓ Submitted ${N} row(s)${over > 0 ? `, ${over} over 8 h` : ''}`, true);
 }
 
 /* ---------------- Approvals + Need Clarification → Approval Data (newest on top) ---------------- */
@@ -261,8 +382,8 @@ async function hwApprovals(ctx) {
   const stamp = hwNowIST();
   data.forEach(r => { r[10] = stamp; });
   const end = 3 + data.length;
-  ad.getRange(`4:${end}`).insert('Down');
-  ad.getRange(`B4:N${end}`).copyFrom(ad.getRange(`B${end + 1}:N${end + 1}`), 'Formats');
+  const room = await hwTop(ctx, ad, 4, data.length, 'N', ['B', 'C', 'E', 'M']);
+  if (room) { await say(`⚠ NOT SAVED: ${room}`, false); return; }
   ad.getRange(`B4:N${end}`).values = data;
   ad.getRange(`B4:B${end}`).numberFormat = data.map(() => ['dd-mmm-yyyy']);
   ad.getRange(`L4:L${end}`).numberFormat = data.map(() => ['dd-mmm-yyyy hh:mm']);
@@ -335,12 +456,22 @@ async function hwTimesheetSave(ctx) {
   const gate = hwLoad(ts.getRange('M4'));
   const c4 = hwLoad(ts.getRange('C4'));
   const bcol = hwLoad(ts.getRange('B10:B200'));
+  const hdr = hwLoad(ts.getRange('B9:M9'));
   const bvR = hwLoad(bws.getRange(`C4:N${HW_ROWS}`));
   const nvR = hwLoad(nws.getRange(`C4:I${HW_ROWS}`));
   const logR = hwLoad(sub.getRange('B15:G1014'));
   // E6 shows P10 while C4 still holds the date in P9
   const say = msg => { ts.getRange('P9:P10').values = [[c4.values[0][0]], [msg]]; };
   await ctx.sync();
+  const HD = hdr.values[0].map(hwNorm);
+  const dur = i => /duration/.test(HD[i] || '');
+  const indirect = HD.slice(0, 8).findIndex(x => x.indexOf('project') === 0) < 0 && HD.slice(0, 8).indexOf('activity') >= 0;
+  const clearEntry = L => {
+    if (!indirect) { hwClearEntry(ts, L); return; }
+    HD.slice(0, 8).forEach((h, i) => {
+      if (/^(activity|duration|hours|enter hours|remarks)/.test(h)) ts.getRange(`${hwCol(1 + i)}10:${hwCol(1 + i)}19`).clear(Excel.ClearApplyTo.contents);
+    });
+  };
   hwResetGate(gate, 'Submit timesheet ▾');
   say('Saving…');
 
@@ -356,7 +487,7 @@ async function hwTimesheetSave(ctx) {
   nv.forEach(r => { if (r[0] === d) { have++; if (String(r[4]) === 'Need clarification') clar++; } });
   const L = hwLayout(bcol.values);
   if (have > 0 && clar === 0) {
-    if (L.last > 0) hwClearEntry(ts, L);
+    if (L.last > 0) clearEntry(L);
     say(`✓ ${hwFmt(d).slice(0, -5).replace('-', ' ')} is already submitted to your Team Lead. Nothing was changed.`);
     return;
   }
@@ -368,11 +499,31 @@ async function hwTimesheetSave(ctx) {
 
   const blocks = [{ first: 10, rows: b1.values }].concat(b2 ? [{ first: L.o1, rows: b2.values }] : []);
   const bill = {}; const nb = {}; let problem = '';
-  blocks.forEach(b => {
+  if (indirect) {
+    // no projects (HR, Finance, IT): each line is an activity with a duration; saved in Non-Billable by activity
+    const ia = HD.slice(0, 8).indexOf('activity');
+    const ih = HD.slice(0, 8).findIndex(x => /^(duration|hours|enter hours)/.test(x));
+    const ir = HD.slice(0, 8).indexOf('remarks');
+    if (ih < 0) problem = 'The Duration column was not found.';
+    b1.values.forEach((r, i) => {
+      if (ih < 0) return;
+      const row = 10 + i; const act = String(r[ia]).trim();
+      const h = dur(ih) ? hwDur(r[ih]) : hwNum(r[ih]); const rem = ir >= 0 ? String(r[ir]).trim() : '';
+      if (h === '') {
+        if (rem !== '') problem = problem || `Row ${row}: remarks but no duration.`;
+        else if (act !== '') problem = problem || `Row ${row}: put the duration, or clear the line.`;
+        return;
+      }
+      if (act === '') { problem = problem || `Row ${row}: write or pick the activity.`; return; }
+      if (typeof h !== 'number' || isNaN(h) || h < 0 || h > 24) { problem = problem || `Row ${row}: duration must be like 0:30 or 1:15, at most 24 hours.`; return; }
+      const o = nb[act];
+      if (o) { o.h += h; o.rem = [o.rem, rem].filter(x => x !== '').join('; '); } else nb[act] = { code: act, h, rem };
+    });
+  } else blocks.forEach(b => {
     b.rows.forEach((r, i) => {
       const row = b.first + i;
       const proj = hwProj(r[0]); const act = String(r[2]).trim();
-      const h = hwNum(r[5]); const done = hwDone(r[6]); const rem = String(r[7]).trim();
+      const h = dur(5) ? hwDur(r[5]) : hwNum(r[5]); const done = hwDone(r[6]); const rem = String(r[7]).trim();
       if (h === '') {
         if (done) problem = problem || `Row ${row}: put the hours you worked on it to mark it Done.`;
         else if (rem !== '') problem = problem || `Row ${row}: remarks but no hours.`;
@@ -386,8 +537,8 @@ async function hwTimesheetSave(ctx) {
       else bill[k] = { proj, act, h, done, rem };
     });
   });
-  nr.values.forEach((r, i) => {
-    const code = String(r[0]).trim(); const h = hwNum(r[1]); const rem = String(r[2]).trim();
+  if (!indirect) nr.values.forEach((r, i) => {
+    const code = String(r[0]).trim(); const h = dur(10) ? hwDur(r[1]) : hwNum(r[1]); const rem = String(r[2]).trim();
     if (code === '' && h === '' && rem === '') return;
     if (code === '' || typeof h !== 'number' || isNaN(h) || h < 0 || h > 24) { problem = problem || `Non-billable row ${i + 10}: pick a code and put hours (0 removes a saved line).`; return; }
     const o = nb[code];
@@ -396,7 +547,7 @@ async function hwTimesheetSave(ctx) {
   });
   if (problem !== '') { say(`${problem} Nothing was saved.`); return; }
   const bKeys = Object.keys(bill); const nKeys = Object.keys(nb);
-  if (bKeys.length === 0 && nKeys.length === 0) { say('Put your hours against the work you did first. Nothing was saved.'); return; }
+  if (bKeys.length === 0 && nKeys.length === 0) { say(indirect ? 'Write what you did and its duration first. Nothing was saved.' : 'Put your hours against the work you did first. Nothing was saved.'); return; }
 
   const bOld = {}; const nOld = {}; const bFree = []; const nFree = [];
   bv.forEach((r, i) => {
@@ -486,8 +637,73 @@ async function hwTimesheetSave(ctx) {
     if (got.some((x, i) => typeof want[i] === 'number' ? Math.abs(Number(x) - want[i]) > 0.001 : String(x) !== String(want[i]))) ok = false;
   });
   if (!ok) { say('⚠ The save could not be confirmed. Your entries are still on this page. Check the Billable tab, then ask the admin. '); return; }
-  hwClearEntry(ts, L);
+  clearEntry(L);
   say(`✓ ${total}h saved for ${hwFmt(d).slice(0, -5).replace('-', ' ')} and sent to your Team Lead${doneN > 0 ? ` · ${doneN} marked Done` : ''}`);
+}
+
+/* ---------------- old messages must not look like new ones ---------------- */
+let hwQuietUntil = 0;
+const HW_WATCHED = [['Capacity Planner', 'Plan Data'], ['Need Clarification', 'Approval Data'], ['Approvals', 'Approval Data']];
+// when the file opens: a "✓ Submitted" left from an earlier day is cleared
+async function hwClearStale() {
+  try {
+    await Excel.run(async ctx => {
+      const wb = ctx.workbook;
+      const todo = [];
+      for (const [name, need] of HW_WATCHED) {
+        const ws = wb.worksheets.getItemOrNullObject(name);
+        const dep = wb.worksheets.getItemOrNullObject(need);
+        await ctx.sync();
+        if (ws.isNullObject || dep.isNullObject) continue;
+        const spot = await hwSpot(ctx, ws, name);
+        todo.push({ ws, spot, c: hwLoad(ws.getRange(spot)) });
+      }
+      await ctx.sync();
+      const stale = todo.filter(t => hwMsgText(t.c.values[0][0]));
+      if (stale.length === 0) return;
+      const close = await hwOpen(ctx, stale.map(t => t.ws));
+      stale.forEach(t => t.ws.getRange(t.spot).clear('Contents'));
+      await ctx.sync();
+      close();
+      await ctx.sync();
+    });
+  } catch (e) { /* a courtesy: never block the workbook */ }
+}
+// while the page is being edited the last message no longer describes it: clear it
+let hwWatched = false;
+async function hwWatch() {
+  if (hwWatched) return;
+  hwWatched = true;
+  try {
+    await Excel.run(async ctx => {
+      const wb = ctx.workbook;
+      for (const [name, need] of HW_WATCHED) {
+        const ws = wb.worksheets.getItemOrNullObject(name);
+        const dep = wb.worksheets.getItemOrNullObject(need);
+        await ctx.sync();
+        if (ws.isNullObject || dep.isNullObject) continue;
+        ws.onChanged.add(async ev => {
+          if (hwBusy || Date.now() < hwQuietUntil) return;
+          try {
+            await Excel.run(async c2 => {
+              const w = c2.workbook.worksheets.getItem(name);
+              const spot = await hwSpot(c2, w, name);
+              if (String(ev.address || '').split('!').pop() === spot) return; // the message itself
+              const cell = hwLoad(w.getRange(spot));
+              await c2.sync();
+              if (!hwMsgText(cell.values[0][0])) return;
+              const close = await hwOpen(c2, [w]);
+              w.getRange(spot).clear('Contents');
+              await c2.sync();
+              close();
+              await c2.sync();
+            });
+          } catch (e) { /* nothing to do */ }
+        });
+      }
+      await ctx.sync();
+    });
+  } catch (e) { hwWatched = false; }
 }
 
 /* ---------------- ribbon wiring ---------------- */
@@ -539,12 +755,13 @@ function hwCommand(fn, sheetName) {
       } catch (e2) { /* nothing more to do */ }
     } finally {
       hwBusy = false;
+      hwQuietUntil = Date.now() + 6000; // edits made by this save must not clear its own message
       event.completed();
     }
   };
 }
 
-if (typeof module !== 'undefined') module.exports = { hwLayout, hwFmt, hwDone, hwNum, hwPlan, hwApprovals, hwTimesheet, hwCommand };
+if (typeof module !== 'undefined') module.exports = { hwLayout, hwFmt, hwDone, hwNum, hwDur, hwFind, hwPlanMap, hwPdMap, hwCol, hwIdx, hwTop, hwPlan, hwApprovals, hwTimesheet, hwCommand, hwMsgText };
 
 if (typeof Office !== 'undefined') {
   Office.onReady(() => {
@@ -552,5 +769,7 @@ if (typeof Office !== 'undefined') {
     Office.actions.associate('submitPlan', hwCommand(hwPlan, 'Capacity Planner'));
     Office.actions.associate('submitApprovals', hwCommand(hwApprovals, 'Approvals'));
     Office.actions.associate('submitTimesheet', hwCommand(hwTimesheet, 'Timesheet'));
+    hwClearStale();
+    hwWatch();
   });
 }
