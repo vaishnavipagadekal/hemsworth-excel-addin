@@ -5,12 +5,13 @@
  * Sheets may be protected (no password): they are opened for the write and locked again.
  * v2.8: every save is read back before "✓" is shown; hours typed as text are accepted; project numbers are
  * saved as text so the client name resolves; a click in the wrong file does nothing; row limits match the sheets.
+ * v2.15: clearing the typed rows after a save works when a cell is merged over several columns (found in real Excel).
  * v2.14: columns are found by their header text (Priority, Duration, Project Number - Client Name can be added or
  * moved without touching this code); new rows go on TOP of Plan Data / Approval Data (blank rows are closed up, rows
  * are inserted under the first row, nothing is overwritten); durations are hh:mm; status messages are cleared when
  * the file opens or the page is edited; timesheets without projects (HR, Finance, IT) save into Non-Billable by activity.
  */
-const HW_VERSION = '2.14';
+const HW_VERSION = '2.15';
 const HW_GO = 'Submit now';
 const HW_ROWS = 5003; // Billable and Non-Billable carry formulas down to this row
 let hwBusy = false;
@@ -262,8 +263,16 @@ async function hwPlan(ctx) {
   const same = checks.every(([f, rg]) => rg.values.every((v, i) => (typeof rows[i][f] === 'number' ? Math.abs(Number(v[0]) - rows[i][f]) < 0.001 : String(v[0]) === String(rows[i][f]))));
   if (!same) { say('⚠ The save could not be confirmed. Your rows are still on this page. Check Plan Data, then ask the admin.', false); return; }
   // clear what was typed (only the input columns), then the message
+  // v2.15: a cell merged across several columns (Project D:F, Remarks M:N) cannot be cleared one column at a time
+  // (real Excel: "internal error"), so a column is cleared together with the blank-headed columns on its right
+  const hv = hdr.values[0];
   ['member', 'from', 'to', 'project', 'hours', 'duration', 'activity', 'remarks', 'priority'].forEach(k => {
-    if (H[k] >= 0) ws.getRange(`${hwCol(1 + H[k])}${FIRST}:${hwCol(1 + H[k])}${LAST}`).clear('Contents');
+    if (H[k] < 0) return;
+    let e = H[k];
+    while (e + 1 < hv.length && String(hv[e + 1]).trim() === '') e++;
+    // trailing blank headings at the end of the header row are not part of this column
+    if (e + 1 >= hv.length) e = H[k];
+    ws.getRange(`${hwCol(1 + H[k])}${FIRST}:${hwCol(1 + e)}${LAST}`).clear('Contents');
   });
   say(`✓ Submitted ${N} row(s)${over > 0 ? `, ${over} over 8 h` : ''}`, true);
 }
