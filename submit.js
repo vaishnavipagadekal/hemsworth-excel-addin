@@ -11,7 +11,7 @@
  * are inserted under the first row, nothing is overwritten); durations are hh:mm; status messages are cleared when
  * the file opens or the page is edited; timesheets without projects (HR, Finance, IT) save into Non-Billable by activity.
  */
-const HW_VERSION = '2.15';
+const HW_VERSION = '2.16';
 const HW_GO = 'Submit now';
 const HW_ROWS = 5003; // Billable and Non-Billable carry formulas down to this row
 let hwBusy = false;
@@ -201,7 +201,7 @@ async function hwPlan(ctx) {
     const hrs = H.duration >= 0 && String(get('duration')) !== '' ? hwDur(get('duration')) : hwNum(get('hours'));
     if (typeof hrs !== 'number' || isNaN(hrs) || hrs <= 0) { noHours++; return; }
     const pr = String(get('priority')).trim();
-    if (H.priority >= 0 && pr === '') { noPriority++; return; }
+    // v2.16: Priority is optional
     const pj = hwProj(get('project'));
     rows.push({
       project: /^\d+$/.test(pj) ? Number(pj) : pj, member: String(get('member')), activity: String(get('activity')),
@@ -210,7 +210,6 @@ async function hwPlan(ctx) {
   });
   if (bad > 0) { say(`⚠ ${bad} row(s) have a ⚠ in Check. Fix them, then submit again. Nothing was saved.`, false); return; }
   if (noHours > 0) { say(`⚠ ${noHours} row(s) have no ${H.duration >= 0 ? 'Duration' : 'Hours'}. Nothing was saved.`, false); return; }
-  if (noPriority > 0) { say(`⚠ Pick a Priority (High or Moderate) on ${noPriority} row(s). Nothing was saved.`, false); return; }
   if (rows.length === 0) { say(span ? '⚠ Nothing to save. Fill Team member, From, To, Project Number and Hours.' : '⚠ Nothing to save. Fill Team member, Date, Project Number and Hours.', false); return; }
   const N = rows.length;
 
