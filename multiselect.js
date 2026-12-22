@@ -189,7 +189,8 @@ async function register() {
       try { await autoOpenWithFile(); } catch (e) { log('Auto-open not saved: ' + e.message); }
       if (colsEl) colsEl.textContent = 'Active on: ' + found.join(' | ');
     } else {
-      setStatus('No matching columns found in this workbook.', false);
+      // timesheets, planners and approvals have no multi-select columns: that is normal, not an error
+      setStatus('Ready. The Submit buttons are on the Home tab. (This workbook has no multi-select columns, so nothing else is needed.)', true);
     }
   });
 }
