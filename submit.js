@@ -5,13 +5,15 @@
  * Sheets may be protected (no password): they are opened for the write and locked again.
  * v2.8: every save is read back before "✓" is shown; hours typed as text are accepted; project numbers are
  * saved as text so the client name resolves; a click in the wrong file does nothing; row limits match the sheets.
+ * v2.17: Submit on a day that is already submitted keeps the typed lines (it used to clear them); every line above
+ * "Details of the projects" is read, also when rows were added; after a back-dated save the Back date box is emptied.
  * v2.15: clearing the typed rows after a save works when a cell is merged over several columns (found in real Excel).
  * v2.14: columns are found by their header text (Priority, Duration, Project Number - Client Name can be added or
  * moved without touching this code); new rows go on TOP of Plan Data / Approval Data (blank rows are closed up, rows
  * are inserted under the first row, nothing is overwritten); durations are hh:mm; status messages are cleared when
  * the file opens or the page is edited; timesheets without projects (HR, Finance, IT) save into Non-Billable by activity.
  */
-const HW_VERSION = '2.16';
+const HW_VERSION = '2.17';
 const HW_GO = 'Submit now';
 const HW_ROWS = 5003; // Billable and Non-Billable carry formulas down to this row
 let hwBusy = false;
@@ -425,12 +427,14 @@ function hwLayout(bcol) { // bcol = values of B10:B200
   for (let i = 0; i < bcol.length; i++) {
     if (String(bcol[i][0]).indexOf('Other work') === 0) { const t = 10 + i; return { last: t - 2, o1: t + 2, o2: t + 9 }; }
   }
-  return { last: 19, o1: 0, o2: 0 }; // simple screen: rows 10-19 only, no "Other work" block
+  // simple screen: the entry lines end 3 rows above "Details of the projects" (rows 10-19 unless lines were added or deleted)
+  const t = bcol.findIndex(r => String(r[0]).indexOf('Details of the projects') === 0);
+  return { last: t >= 3 ? 10 + t - 3 : 19, o1: 0, o2: 0 };
 }
 function hwClearEntry(ts, L) {
-  (L.o1 ? [`G10:G${L.last}`, `I10:I${L.last}`, `B${L.o1}:B${L.o2}`, `D${L.o1}:D${L.o2}`, `G${L.o1}:G${L.o2}`, `I${L.o1}:I${L.o2}`, `K10:M${L.last}`] : ['G10:G19', 'I10:I19', 'K10:M19'])
+  (L.o1 ? [`G10:G${L.last}`, `I10:I${L.last}`, `B${L.o1}:B${L.o2}`, `D${L.o1}:D${L.o2}`, `G${L.o1}:G${L.o2}`, `I${L.o1}:I${L.o2}`, `K10:M${L.last}`] : [`G10:G${L.last}`, `I10:I${L.last}`, `K10:M${L.last}`])
     .forEach(a => ts.getRange(a).clear(Excel.ClearApplyTo.contents));
-  if (!L.o1) { ts.getRange('B10:B19').clear(Excel.ClearApplyTo.contents); ts.getRange('D10:D19').clear(Excel.ClearApplyTo.contents); return; }
+  if (!L.o1) { ts.getRange(`B10:B${L.last}`).clear(Excel.ClearApplyTo.contents); ts.getRange(`D10:D${L.last}`).clear(Excel.ClearApplyTo.contents); return; }
   // untick Done (FALSE keeps the checkboxes)
   ts.getRange(`H10:H${L.last}`).values = Array.from({ length: L.last - 9 }, () => [false]);
   ts.getRange(`H${L.o1}:H${L.o2}`).values = Array.from({ length: L.o2 - L.o1 + 1 }, () => [false]);
@@ -462,7 +466,9 @@ async function hwTimesheetSave(ctx) {
   const bws = wb.worksheets.getItem('Billable');
   const nws = wb.worksheets.getItem('Non-Billable');
   const gate = hwLoad(ts.getRange('M4'));
-  const c4 = hwLoad(ts.getRange('C4'));
+  const c4 = ts.getRange('C4');
+  c4.load('values,formulas');
+  const back4 = hwLoad(ts.getRange('D4')); // "Back date (optional)": only where the date in C4 is a formula that reads it
   const bcol = hwLoad(ts.getRange('B10:B200'));
   const hdr = hwLoad(ts.getRange('B9:M9'));
   const bvR = hwLoad(bws.getRange(`C4:N${HW_ROWS}`));
@@ -494,9 +500,19 @@ async function hwTimesheetSave(ctx) {
   bv.forEach(r => { if (r[0] === d) { have++; if (String(r[8]) === 'Need clarification') clar++; } });
   nv.forEach(r => { if (r[0] === d) { have++; if (String(r[4]) === 'Need clarification') clar++; } });
   const L = hwLayout(bcol.values);
+  const autoDate = /^=.*\bD\$?4\b/.test(String(c4.formulas[0][0]).replace(/\$/g, ''));
   if (have > 0 && clar === 0) {
-    if (L.last > 0) clearEntry(L);
-    say(`✓ ${hwFmt(d).slice(0, -5).replace('-', ' ')} is already submitted to your Team Lead. Nothing was changed.`);
+    // never clear what was typed: the date is usually still on an earlier day, and the lines belong to another one
+    const e1 = hwLoad(ts.getRange(`B10:I${L.last || 19}`));
+    const e2 = L.o1 ? hwLoad(ts.getRange(`B${L.o1}:I${L.o2}`)) : null;
+    const e3 = hwLoad(ts.getRange(`K10:M${L.last || 19}`));
+    await ctx.sync();
+    const cols = indirect ? HD.slice(0, 8).map((h, i) => (/^(activity|duration|hours|enter hours|remarks)/.test(h) ? i : -1)).filter(i => i >= 0) : [0, 2, 5, 7];
+    const filled = v => String(v == null ? '' : v).trim() !== '';
+    const typed = e1.values.concat(e2 ? e2.values : []).some(r => cols.some(i => filled(r[i]))) || (!indirect && e3.values.some(r => r.some(filled)));
+    const day = hwFmt(d).slice(0, -5).replace('-', ' ');
+    if (typed) say(`⚠ ${day} is already submitted. Your lines are kept: ${autoDate ? 'put the right day in Back date' : 'change the date'}, then Submit.`);
+    else say(`✓ ${day} is already submitted to your Team Lead. Nothing was changed.`);
     return;
   }
   if (L.last === 0) { say('The Timesheet layout has changed (Other work title not found). Nothing was saved.'); return; }
@@ -646,7 +662,10 @@ async function hwTimesheetSave(ctx) {
   });
   if (!ok) { say('⚠ The save could not be confirmed. Your entries are still on this page. Check the Billable tab, then ask the admin. '); return; }
   clearEntry(L);
-  say(`✓ ${total}h saved for ${hwFmt(d).slice(0, -5).replace('-', ' ')} and sent to your Team Lead${doneN > 0 ? ` · ${doneN} marked Done` : ''}`);
+  const wasBack = autoDate && back4.values[0][0] !== '';
+  if (wasBack) ts.getRange('D4:D5').clear(Excel.ClearApplyTo.contents); // back to today
+  const done = msg => { ts.getRange('P9:P10').values = [[wasBack ? today : c4.values[0][0]], [msg]]; };
+  done(`✓ ${total}h saved for ${hwFmt(d).slice(0, -5).replace('-', ' ')} and sent to your Team Lead${doneN > 0 ? ` · ${doneN} marked Done` : ''}`);
 }
 
 /* ---------------- old messages must not look like new ones ---------------- */
