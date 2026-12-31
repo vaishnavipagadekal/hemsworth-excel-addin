@@ -157,6 +157,13 @@ async function autoOpenWithFile() {                // tag this workbook so the a
   log('This workbook will now open the add-in automatically');
 }
 
+async function autoCloseWithFile() {               // untag a workbook that was set to open the panel
+  const st = Office.context.document.settings;
+  if (st.get('Office.AutoShowTaskpaneWithDocument') !== true) return;
+  st.remove('Office.AutoShowTaskpaneWithDocument');
+  await new Promise(res => st.saveAsync(res));
+}
+
 async function register() {
   await Excel.run(async (ctx) => {
     const found = [];
@@ -189,8 +196,9 @@ async function register() {
       try { await autoOpenWithFile(); } catch (e) { log('Auto-open not saved: ' + e.message); }
       if (colsEl) colsEl.textContent = 'Active on: ' + found.join(' | ');
     } else {
-      // timesheets, planners and approvals have no multi-select columns: that is normal, not an error
-      setStatus('Ready. The Submit buttons are on the Home tab. (This workbook has no multi-select columns, so nothing else is needed.)', true);
+      // no multi-select columns here: do not show the panel, now or on the next open
+      try { await autoCloseWithFile(); } catch (e) { log('Auto-open not cleared: ' + e.message); }
+      if (Office.addin && Office.addin.hide) await Office.addin.hide();
     }
   });
 }

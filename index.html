@@ -11,18 +11,12 @@
     .ok { color: #1e6b34; } .warn { color: #9c2b23; }
     li { margin: 3px 0; }
     code { background: #f2f2f2; padding: 1px 4px; border-radius: 3px; }
-    .hw { display: none; width: 100%; margin: 0 0 8px; padding: 10px; font: 600 14px Segoe UI, Arial, sans-serif; color: #fff; background: #1e6b34; border: 0; border-radius: 4px; cursor: pointer; }
-    .hw:disabled { background: #8aa894; cursor: default; }
   </style>
 </head>
 <body>
-  <button class="hw" id="submitTimesheet">Submit timesheet</button>
-  <button class="hw" id="submitPlan">Submit plan</button>
-  <button class="hw" id="submitApprovals">Submit approvals</button>
-  <p id="sent" class="ok"></p>
   <h1>Multi-select dropdowns</h1>
   <p id="status">Starting…</p>
-  <p id="ver" style="color:#595959;font-size:12px">Submit buttons v2.18</p>
+  <p id="ver" style="color:#595959;font-size:12px">Version 2.19</p>
   <ul>
     <li>Pick a value from the dropdown: it is <b>added</b> to the cell.</li>
     <li>Pick a value that is already there: it is <b>removed</b>.</li>
@@ -32,29 +26,7 @@
   <p style="color:#595959">This loads automatically each time the workbook opens. You can close this panel.</p>
   <p style="margin-bottom:2px"><b>Recent picks</b></p>
   <ul id="log" style="font-size:12px;color:#444;padding-left:16px"></ul>
-  <script src="multiselect.js?v=2.1"></script>
+  <script src="multiselect.js?v=2.2"></script>
   <script src="submit.js?v=2.18"></script>
-  <script>
-    // the same Submit actions as the Home tab, for when the ribbon buttons do not load
-    Office.onReady(() => {
-      [['submitTimesheet', hwTimesheet, 'Timesheet', ['Timesheet', 'Submit', 'Billable', 'Non-Billable']],
-       ['submitPlan', hwPlan, 'Capacity Planner', ['Capacity Planner', 'Plan Data']],
-       ['submitApprovals', hwApprovals, 'Approvals', ['Approvals', 'Approval Data', 'Need Clarification']]
-      ].forEach(([id, fn, sheet, need]) => {
-        Excel.run(async ctx => {
-          const tabs = need.map(n => ctx.workbook.worksheets.getItemOrNullObject(n));
-          await ctx.sync();
-          if (tabs.some(t => t.isNullObject)) return; // not this kind of workbook
-          const b = document.getElementById(id);
-          const sent = document.getElementById('sent');
-          b.style.display = 'block';
-          b.onclick = () => {
-            b.disabled = true; sent.textContent = 'Saving…';
-            hwCommand(fn, sheet)({ completed: () => { b.disabled = false; sent.textContent = 'Read the message at the top of the ' + sheet + ' tab.'; } });
-          };
-        });
-      });
-    });
-  </script>
 </body>
 </html>
